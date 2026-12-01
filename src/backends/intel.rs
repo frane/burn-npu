@@ -516,7 +516,7 @@ fn compile_matmul(
             break;
         }
     }
-    let (mut compiled, target) = compiled.ok_or(OpenVinoUnavailable)?;
+    let (compiled, target) = compiled.ok_or(OpenVinoUnavailable)?;
     let request = compiled
         .create_infer_request()
         .map_err(|_| OpenVinoUnavailable)?;

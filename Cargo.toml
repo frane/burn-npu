@@ -20,8 +20,8 @@ qualcomm = ["dep:libloading", "dep:bindgen"]
 burn = { version = "0.21" }
 burn-tensor = { version = "0.21" }
 burn-flex = { version = "0.21" }
-openvino = { version = "0.11", optional = true, features = ["runtime-linking"] }
-openvino-sys = { version = "0.11", optional = true, features = ["runtime-linking"] }
+openvino = { version = "0.11.2", optional = true, features = ["runtime-linking"] }
+openvino-sys = { version = "0.11.2", optional = true, features = ["runtime-linking"] }
 # Opens the QNN backend library (libQnnHtp.so / QnnHtp.dll) at runtime, so the
 # qualcomm feature builds on machines without the SDK.
 libloading = { version = "0.9", optional = true }

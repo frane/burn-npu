@@ -197,7 +197,7 @@ fn compile(rhs: &FlexTensor, m: usize, k: usize, n: usize) -> Result<Entry, Open
         .map_err(|_| OpenVinoUnavailable)?
         .copy_from_slice(rhs.bytes());
     let mut core = Core::new().map_err(|_| OpenVinoUnavailable)?;
-    let mut compiled = super::ir::compile_on_device(
+    let compiled = super::ir::compile_on_device(
         &mut core,
         &xml,
         Some(&weights),

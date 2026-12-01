@@ -322,7 +322,7 @@ fn compile(
     }
     let xml = super::ir::net("attention", &layers, &edges);
     let mut core = Core::new().map_err(|_| OpenVinoUnavailable)?;
-    let mut compiled = super::ir::compile_on_device(
+    let compiled = super::ir::compile_on_device(
         &mut core,
         &xml,
         None,
