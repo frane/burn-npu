@@ -20,6 +20,8 @@ breaking change bumps the minor version.
 
 ### Changed
 
+- **MSRV is now 1.95.** candle-core 0.11.1 and parking_lot 0.13 no longer
+  build on 1.92.
 - The Apple `NpuFloatTensor` is now a shared node (live MLTensor handle or
   recorded op); cloning no longer copies the handle.
 - The `bench` example reads the logits back on every iteration, so lazy and
