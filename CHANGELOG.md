@@ -4,12 +4,36 @@ All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html); while below 1.0, a
 breaking change bumps the minor version.
 
-## Unreleased
+## [0.5.0] - 2026-12-01
 
-- Intel: shared Flex tensor storage with CPU dtype semantics; FP32 matmul and supported attention graphs run on the NPU via OpenVINO, with Flex fallback otherwise.
-- Intel: bounded LRU caches with shared in-flight builds, failure backoff/quarantine, dispatch diagnostics and FP16-range guards.
-- Compatibility: Intel's float primitive is now `FlexTensor`; the legacy Vec-based `IntelFloatTensor` remains for low-level use.
-- Tests: NPU hardware tests plus runtime-disabled CI coverage. MSRV is now 1.92, matching Burn 0.21.
+Runs the Intel backend on a real Intel NPU for the first time, contributed by
+@jlucaso1 in #3.
+
+### Breaking
+
+- **Intel: the float primitive is now `FlexTensor`.** `NpuFloatTensor` under the
+  `intel` feature is shared burn-flex storage, so delegating to burn-flex no
+  longer copies. The legacy Vec-based `IntelFloatTensor` remains for low-level use.
+- **MSRV is now 1.92**, matching what burn 0.21 declares.
+- **openvino 0.11.2 is the minimum** for the `intel` feature.
+
+### Added
+
+- Intel: FP32 matmul compiles on NPU > GPU > CPU via OpenVINO, batching matching
+  batch dims into one graph and reusing compiled models, requests and I/O buffers.
+- Intel: `burn::tensor::module::attention` runs as one fused NPU graph
+  (QKᵀ, scale, additive bias, softmax, PV) where the layout allows.
+- Intel: bounded LRU caches with shared in-flight builds, build-failure backoff
+  and request quarantine; `execution_stats()` / `cache_stats()` diagnostics;
+  `BURN_NPU_CONSTANT_WEIGHTS=1` to compile stable FP32 weights into models.
+- Intel: FP16-range guards decline inputs/outputs the NPU would saturate and
+  fall back to burn-flex instead of returning finite-but-wrong results.
+- Tests: Intel NPU hardware tests (ignored by default), runtime-disabled and
+  release-mode CI runs, and an MSRV check.
+
+### Changed
+
+- `burn` is no longer a runtime dependency of the library (it was unused there).
 
 ## [0.4.0] - 2026-08-31
 

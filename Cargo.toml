@@ -1,6 +1,6 @@
 [package]
 name = "burn-npu"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 # burn 0.21 declares Rust 1.92.
 rust-version = "1.92"
@@ -17,7 +17,6 @@ intel = ["openvino", "openvino-sys"]
 qualcomm = ["dep:libloading", "dep:bindgen"]
 
 [dependencies]
-burn = { version = "0.21" }
 burn-tensor = { version = "0.21" }
 burn-flex = { version = "0.21" }
 openvino = { version = "0.11.2", optional = true, features = ["runtime-linking"] }
