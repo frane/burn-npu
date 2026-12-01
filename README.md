@@ -63,7 +63,7 @@ BURN_NPU_APPLE_MODE=graph cargo run --release --example bench --features apple #
 
 ```toml
 [dependencies]
-burn-npu = { version = "0.5", features = ["apple"] }
+burn-npu = { version = "0.6", features = ["apple"] }
 ```
 
 | Feature | Hardware | Status | Requires |
@@ -72,9 +72,11 @@ burn-npu = { version = "0.5", features = ["apple"] }
 | `intel` | Intel Core Ultra NPU | **tested on Intel NPU** | OpenVINO runtime |
 | `qualcomm` | Qualcomm Hexagon (Snapdragon) | implemented, **never run on hardware** | QAIRT/QNN SDK at build time (`QNN_SDK_ROOT`) |
 
-burn-npu 0.5 targets **burn 0.21**. burn 0.22 made `Tensor` dispatch only to
+burn-npu 0.6 targets **burn 0.21**. burn 0.22 made `Tensor` dispatch only to
 burn's built-in backends, so an out-of-tree backend can no longer be used as
-`Tensor<B, D>`; how burn-npu follows 0.22 is still open.
+`Tensor<B, D>`. burn-npu stays on 0.21 until burn supports third-party
+backends again, tracked in
+[tracel-ai/burn#4934](https://github.com/tracel-ai/burn/issues/4934).
 
 Enable one feature at a time. Without any feature, falls back to burn-flex (CPU).
 

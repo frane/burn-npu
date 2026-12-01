@@ -4,7 +4,15 @@ All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html); while below 1.0, a
 breaking change bumps the minor version.
 
-## Unreleased
+## [0.6.0] - 2026-12-01
+
+Apple graph mode: burn models run on the Neural Engine through the normal
+burn API (#4). Still targets burn 0.21.
+
+### Breaking
+
+- **MSRV is now 1.95.** candle-core 0.11.1 and parking_lot 0.13 no longer
+  build on 1.92.
 
 ### Added
 
@@ -20,8 +28,6 @@ breaking change bumps the minor version.
 
 ### Changed
 
-- **MSRV is now 1.95.** candle-core 0.11.1 and parking_lot 0.13 no longer
-  build on 1.92.
 - The Apple `NpuFloatTensor` is now a shared node (live MLTensor handle or
   recorded op); cloning no longer copies the handle.
 - The `bench` example reads the logits back on every iteration, so lazy and
