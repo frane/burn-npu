@@ -2,8 +2,8 @@
 name = "burn-npu"
 version = "0.5.0"
 edition = "2021"
-# burn 0.21 declares Rust 1.92.
-rust-version = "1.92"
+# Current dependencies (candle-core 0.11.1, parking_lot 0.13) need Rust 1.95.
+rust-version = "1.95"
 description = "NPU backend for the Burn deep learning framework. A drop-in replacement targeting Apple Silicon, Intel NPU, and Qualcomm Hexagon through each vendor's own API."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/frane/burn-npu"
@@ -12,7 +12,7 @@ categories = ["science", "mathematics"]
 
 [features]
 default = []
-apple = []
+apple = ["dep:mil_spec"]
 intel = ["openvino", "openvino-sys"]
 qualcomm = ["dep:libloading", "dep:bindgen"]
 
@@ -24,6 +24,8 @@ openvino-sys = { version = "0.11.2", optional = true, features = ["runtime-linki
 # Opens the QNN backend library (libQnnHtp.so / QnnHtp.dll) at runtime, so the
 # qualcomm feature builds on machines without the SDK.
 libloading = { version = "0.9", optional = true }
+# Writes Core ML ML Programs for the apple feature's graph mode.
+mil_spec = { version = "0.4.2", optional = true }
 
 [build-dependencies]
 # Generates the QNN ABI from the SDK's own headers when QNN_SDK_ROOT is set.

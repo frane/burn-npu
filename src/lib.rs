@@ -21,3 +21,13 @@ pub mod info;
 
 pub use burn_backend::{NpuBurnBackend, NpuBurnDevice};
 pub use info::{NpuInfo, NpuVendor, Precision};
+
+/// Apple graph mode: configuration and diagnostics.
+///
+/// See [`AppleConfig`](apple::AppleConfig) for the environment variables.
+#[cfg(feature = "apple")]
+pub mod apple {
+    pub use crate::burn_backend::graph::{
+        config, graph_stats, set_config, AppleConfig, AppleMode, ComputeUnits, GraphStats,
+    };
+}

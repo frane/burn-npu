@@ -151,14 +151,21 @@ fn run_bench<B: Backend>(name: &str, iters: usize) {
     // Dummy input: batch=1, seq=32
     let tokens = Tensor::<B, 2, Int>::zeros([1, 32], &device);
 
-    // Warmup
-    let _ = model.forward(tokens.clone());
-    let _ = B::sync(&device);
+    // Read the logits back every time: a lazy backend (burn-npu's Apple
+    // graph mode) does no work for an output nobody reads.
+    let run = || {
+        let _ = model.forward(tokens.clone()).into_data();
+        let _ = B::sync(&device);
+    };
+
+    // Warmup. Several runs, so graph mode has seen and compiled the forward.
+    for _ in 0..3 {
+        run();
+    }
 
     let start = Instant::now();
     for _ in 0..iters {
-        let _ = model.forward(tokens.clone());
-        let _ = B::sync(&device);
+        run();
     }
     let elapsed = start.elapsed();
     let ms = elapsed.as_secs_f64() * 1000.0 / iters as f64;

@@ -20,6 +20,8 @@ extern crate alloc;
 mod bool_ops;
 mod ffi;
 mod float_ops;
+#[cfg(feature = "apple")]
+pub(crate) mod graph;
 mod int_ops;
 mod module_ops;
 mod quantization_ops;

@@ -4,6 +4,29 @@ All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html); while below 1.0, a
 breaking change bumps the minor version.
 
+## Unreleased
+
+### Added
+
+- **Apple graph mode** (`BURN_NPU_APPLE_MODE=graph`, opt-in). Float ops are
+  recorded and repeated graphs are compiled into fp16 Core ML ML Programs with
+  weights as constants, which Core ML places on the Neural Engine. GPT-2 124M
+  (seq=32) on an M2 Pro: 5.9–6.4 ms per forward vs 27.6 ms eager; 760 of 808
+  program ops on the Neural Engine per `MLComputePlan`. Compiled programs are
+  cached in memory and on disk (`BURN_NPU_CACHE_DIR`, LRU-capped by
+  `BURN_NPU_CACHE_MAX_MB`).
+- `burn_npu::apple` module: `AppleConfig`, `AppleMode`, `ComputeUnits`,
+  `set_config`, `config`, `graph_stats`.
+
+### Changed
+
+- **MSRV is now 1.95.** candle-core 0.11.1 and parking_lot 0.13 no longer
+  build on 1.92.
+- The Apple `NpuFloatTensor` is now a shared node (live MLTensor handle or
+  recorded op); cloning no longer copies the handle.
+- The `bench` example reads the logits back on every iteration, so lazy and
+  eager backends are timed doing the same work, and warms up three times.
+
 ## [0.5.0] - 2026-12-01
 
 Runs the Intel backend on a real Intel NPU for the first time, contributed by

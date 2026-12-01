@@ -597,3 +597,126 @@ public func npuErf(x: Int32) -> Int32 {
     let y = Float(1) - (((((a5 * tt + a4) * tt) + a3) * tt + a2) * tt + a1) * tt * (-absX * absX).exp()
     return store(sign * y)
 }
+
+// ── Compiled Core ML programs (graph mode) ──
+//
+// Graph mode records burn ops in Rust, writes them as an fp16 ML Program and
+// runs the compiled model here. Compiled `.mlmodelc` directories live in a
+// persistent cache so the Neural Engine compile (seconds for a full model) is
+// paid once per machine, not once per process.
+
+final class ModelBox: @unchecked Sendable {
+    let model: MLModel
+    let inputs: Int
+    init(_ m: MLModel, _ n: Int) { self.model = m; self.inputs = n }
+}
+
+private let modelLock = NSLock()
+private var models: [Int32: ModelBox] = [:]
+private var nextModelId: Int32 = 1
+
+private func computeUnits(_ code: Int32) -> MLComputeUnits {
+    switch code {
+    case 0: return .cpuOnly
+    case 1: return .cpuAndGPU
+    case 2: return .cpuAndNeuralEngine
+    default: return .all
+    }
+}
+
+/// Load a compiled model, compiling `pkgPath` into `compiledPath` first when
+/// the compiled directory does not exist yet. Returns a model id, or -1.
+///
+/// `placement` receives the number of ops MLComputePlan assigns to the CPU,
+/// GPU and Neural Engine (three Int32s), or -1s when no plan is available.
+@_cdecl("npu_model_load")
+public func npuModelLoad(
+    pkgPath: UnsafePointer<CChar>, compiledPath: UnsafePointer<CChar>,
+    units: Int32, numInputs: Int32, wantPlan: Int32,
+    placement: UnsafeMutablePointer<Int32>
+) -> Int32 {
+    let pkg = URL(fileURLWithPath: String(cString: pkgPath))
+    let dst = URL(fileURLWithPath: String(cString: compiledPath))
+    let n = Int(numInputs)
+    let plan = wantPlan != 0
+    nonisolated(unsafe) let out = placement
+    out[0] = -1; out[1] = -1; out[2] = -1
+    return blockingRead {
+        do {
+            let fm = FileManager.default
+            if !fm.fileExists(atPath: dst.path) {
+                let tmp = try await MLModel.compileModel(at: pkg)
+                try? fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+                do {
+                    try fm.moveItem(at: tmp, to: dst)
+                } catch {
+                    // Another process may have won the race; use its copy.
+                    try? fm.removeItem(at: tmp)
+                    if !fm.fileExists(atPath: dst.path) { throw error }
+                }
+            }
+            let cfg = MLModelConfiguration()
+            cfg.computeUnits = computeUnits(units)
+            if plan {
+                if let p = try? await MLComputePlan.load(contentsOf: dst, configuration: cfg),
+                   case .program(let prog) = p.modelStructure,
+                   let main = prog.functions["main"] {
+                    var c: Int32 = 0, g: Int32 = 0, a: Int32 = 0
+                    for op in main.block.operations {
+                        guard let u = p.deviceUsage(for: op) else { continue }
+                        switch u.preferred {
+                        case .neuralEngine: a += 1
+                        case .gpu: g += 1
+                        default: c += 1
+                        }
+                    }
+                    out[0] = c; out[1] = g; out[2] = a
+                }
+            }
+            let m = try await MLModel.load(contentsOf: dst, configuration: cfg)
+            return modelLock.withLock {
+                let id = nextModelId; nextModelId += 1
+                models[id] = ModelBox(m, n)
+                return id
+            }
+        } catch {
+            return -1
+        }
+    }
+}
+
+@_cdecl("npu_model_free")
+public func npuModelFree(id: Int32) {
+    modelLock.lock()
+    models.removeValue(forKey: id)
+    modelLock.unlock()
+}
+
+/// Run a loaded model. Inputs are bound as `x0..xN` (cast to fp16), the
+/// single output `y` is returned as a new tensor handle, cast to f32 when
+/// `outF32` is non-zero. Returns -1 on failure.
+@_cdecl("npu_model_predict")
+public func npuModelPredict(
+    id: Int32, inputIds: UnsafePointer<Int32>, numInputs: Int32, outF32: Int32
+) -> Int32 {
+    modelLock.lock()
+    let box = models[id]
+    modelLock.unlock()
+    guard let box = box, Int(numInputs) == box.inputs else { return -1 }
+    var feed: [String: MLTensor] = [:]
+    for i in 0..<Int(numInputs) {
+        guard let t = get(inputIds[i]) else { return -1 }
+        feed["x\(i)"] = t.scalarType == Float16.self ? t : t.cast(to: Float16.self)
+    }
+    let inputs = feed
+    let wantF32 = outF32 != 0
+    return blockingRead {
+        do {
+            let out = try await box.model.prediction(from: inputs)
+            guard let y = out["y"] else { return -1 }
+            return store(wantF32 ? y.cast(to: Float.self) : y)
+        } catch {
+            return -1
+        }
+    }
+}

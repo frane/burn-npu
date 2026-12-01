@@ -1,10 +1,10 @@
 # burn-npu
 
-> **Early development.** The Apple backend is tested and working, but does not
-> appear to reach the Neural Engine —
-> [see the evidence](#does-this-actually-use-the-neural-engine). Intel has been
-> tested on an Intel NPU. Qualcomm has not been run on its target hardware.
-> Contributions welcome.
+> **Early development.** On Apple, eager ops do not reach the Neural Engine, but
+> the opt-in [graph mode](#apple-graph-mode) compiles them into Core ML programs
+> that do — [see the evidence](#does-this-actually-use-the-neural-engine).
+> Intel has been tested on an Intel NPU. Qualcomm has not been run on its target
+> hardware. Contributions welcome.
 
 NPU backend for [Burn](https://burn.dev). A drop-in replacement for `burn-wgpu` or `burn-flex` that targets hardware Neural Processing Units through each vendor's own API.
 
@@ -36,24 +36,27 @@ For training, use `burn-wgpu` (Metal/Vulkan GPU) or `burn-cuda` (NVIDIA).
 
 ## Benchmark
 
-GPT-2 124M forward pass, seq=32, FP32, Apple M2 Pro.
+GPT-2 124M forward pass, seq=32, random weights, Apple M2 Pro, macOS 27,
+burn 0.21. Every iteration reads the logits back, so lazy and eager backends
+do the same work.
 
-| Backend | Latency | Throughput |
-|---|---|---|
-| **burn-npu (apple)** | **30.5 ms** | **32.6 tok/s** |
-| burn-flex (CPU) | 66 ms | 15.1 tok/s |
-| burn-wgpu (Metal GPU) | 95 ms | 10.5 tok/s |
+| Backend | Latency | Throughput | Runs on |
+|---|---|---|---|
+| **burn-npu (apple, graph mode)** | **5.9–6.4 ms** | **156–169 tok/s** | Neural Engine (760 of 808 program ops, rest unplaced) |
+| burn-npu (apple, eager) | 27.6 ms | 36.2 tok/s | CPU via `MLTensor` |
+| burn-flex (CPU) | 69–78 ms | 13–15 tok/s | CPU |
+| burn-wgpu (Metal GPU) | 77–79 ms | 13 tok/s | GPU |
 
-> Measured on burn 0.21, Apple M2 Pro, machine under moderate load; each row was
-> stable across runs. The burn-wgpu figure is much worse than the 37 ms recorded
-> against burn 0.20 and that difference is **not** explained -- it may be a wgpu
-> regression or it may be the load. Treat it as unverified.
->
-> Note the label: this row is not "Apple NPU". See
-> [Does this actually use the Neural Engine?](#does-this-actually-use-the-neural-engine)
+> Graph mode computes in fp16; the other rows compute in fp32. Graph-mode
+> outputs match eager within about 1e-3 relative on the block tests in
+> `tests/apple_graph.rs`. The first graph-mode forward also pays a one-time
+> Core ML compile of a few seconds, cached on disk afterwards (not included
+> above). Earlier README revisions measured eager at 30.5 ms and burn-wgpu at
+> 95 ms on the same machine under load.
 
 ```bash
-cargo run --release --example bench --features apple
+cargo run --release --example bench --features apple                          # eager
+BURN_NPU_APPLE_MODE=graph cargo run --release --example bench --features apple # graph
 ```
 
 ## Installation
@@ -85,11 +88,69 @@ Storage and dispatch differ by platform. Intel uses shared host storage for Burn
 
 | Platform | Tensor type | Dispatch |
 |---|---|---|
-| Apple | MLTensor handle | GPU / CPU via Core ML (**not** the ANE -- see below) |
+| Apple | MLTensor handle, or a recorded op in graph mode | eager: CPU/GPU via `MLTensor` (**not** the ANE); graph mode: compiled Core ML programs on the ANE |
 | Intel | Shared burn-flex storage and views | FP32 matmul via OpenVINO NPU / GPU / CPU; supported attention graphs on NPU |
 | Qualcomm | QNN graph on Hexagon (HTP) | matmul on NPU, everything else CPU |
 
 On Apple, 37 float ops run natively in MLTensor rather than round-tripping to the CPU delegate. On Intel, FP32 matmul and supported attention graphs run on the NPU via OpenVINO; everything else delegates to burn-flex.
+
+## Apple graph mode
+
+Eager `MLTensor` ops never reach the Neural Engine, and a single op is too
+small for it anyway: a Neural Engine call costs at least ~0.1–0.2 ms. Graph mode
+gives Core ML what it needs instead, a whole compiled program:
+
+1. Float ops are **recorded**, not run: matmul, add/sub/mul/div (tensor and
+   scalar), exp, log, sqrt, tanh, erf, neg, abs, powf, sum/mean/max over a dim,
+   reshape, permute/swap_dims and step-1 slices. Any other op materialises its
+   inputs first, so semantics never change.
+2. When a result is read, the pending graph runs **eagerly** until the same
+   graph structure has been seen `min_runs` times (default 2).
+3. After that it is **compiled** into an fp16 Core ML ML Program. Leaves that
+   are the same tensor as in the previous run (weights) become constants,
+   leaves that change (activations, per-call masks) become inputs, and
+   matmuls against constant weights are emitted as `linear`, the form the
+   Core ML planner places on the Neural Engine.
+4. Compiled programs are cached in memory and as `.mlmodelc` on disk, keyed by
+   content. A GPT-2 program compiles in ~6–7 s once and then loads in well
+   under a second in later processes.
+
+Turn it on with `BURN_NPU_APPLE_MODE=graph`, or in code:
+
+```rust
+use burn_npu::apple::{self, AppleConfig, AppleMode, ComputeUnits};
+
+let mut config = AppleConfig::from_env();
+config.mode = AppleMode::Graph;
+config.compute_units = ComputeUnits::CpuAndNeuralEngine;
+apple::set_config(config);
+```
+
+| Variable | Values | Default |
+|---|---|---|
+| `BURN_NPU_APPLE_MODE` | `eager`, `graph` | `eager` |
+| `BURN_NPU_COMPUTE_UNITS` | `cpu`, `gpu`, `ane`, `all` | `ane` (CPU + Neural Engine) |
+| `BURN_NPU_GRAPH_MIN_RUNS` | runs of the same graph before compiling | `2` |
+| `BURN_NPU_GRAPH_MIN_OPS` | smaller graphs always run eagerly | `4` |
+| `BURN_NPU_GRAPH_MAX_DEPTH` | longest recorded op chain | `2048` |
+| `BURN_NPU_CACHE_DIR` | compiled model cache (empty disables) | `~/Library/Caches/burn-npu` |
+| `BURN_NPU_CACHE_MAX_MB` | cache size before least recently used models go | `4096` |
+| `BURN_NPU_TRACE` | `1` logs each compile and its op placement | off |
+
+`burn_npu::apple::graph_stats()` reports recorded ops, eager and compiled runs,
+compiles and failures.
+
+Limits, today:
+
+- **fp16 inside the program.** The Neural Engine has no fp32 datapath. Storage
+  stays f32 at the API, but values beyond ±65504 overflow; use a finite mask
+  value such as `-1e4` rather than `-1e9`. Validate numerics for your model.
+- **One program per shape.** Shapes are static, so every new sequence length is
+  a new compile. Fixed-shape inference benefits most; autoregressive decoding
+  with a growing sequence does not yet.
+- **Ops outside the list split the graph.** Embedding lookups, masking with
+  `mask_fill`, `cat` and similar run eagerly and cut the program in two.
+- Graph mode is opt-in until it has seen more models.
 
 ## Does this actually use the Neural Engine?
 
@@ -129,9 +190,12 @@ sudo powermetrics --samplers ane_power -i 1000 -n 5
 ```
 
 Reaching the ANE means giving Core ML a compiled graph instead of one eager op
-at a time. That is what burn 0.22's graph-capture backend, or Apple's newer
-Core AI framework, would make possible. It is the main open item for this
-project -- see [Contributing](#contributing).
+at a time, and that is what [graph mode](#apple-graph-mode) does. For the GPT-2
+benchmark it produces one program of 808 ops; `MLComputePlan` assigns 760 of
+them to the Neural Engine and none to the CPU or GPU (the remaining ops report
+no device). Run with `BURN_NPU_TRACE=1` to see the placement of every program.
+What is still indirect is power: a `powermetrics` reading of ANE power during
+the graph-mode benchmark would confirm it from the hardware side.
 
 The Intel path targets OpenVINO devices explicitly and has been confirmed on NPU hardware.
 
@@ -143,14 +207,13 @@ This project was motivated by [this discussion](https://github.com/tracel-ai/bur
 
 This is an early project. Help is welcome:
 
-- **Reaching the ANE on Apple** — the largest open item. Eager `MLTensor` ops do
-  not appear to run on the Neural Engine; compiled Core ML models demonstrably
-  do. Closing that gap means batching burn's eager ops into a compiled graph,
-  via burn 0.22's graph capture or Apple's Core AI framework. See
-  [Does this actually use the Neural Engine?](#does-this-actually-use-the-neural-engine)
-- **Confirming the ANE finding** — if you can run `powermetrics` against the
-  benchmark and report ANE power draw, that settles the one piece of the above
-  that rests on indirect evidence
+- **Apple graph mode coverage** — more recordable ops (embedding, `mask_fill`,
+  `cat`, attention), enumerated shapes so a growing sequence does not compile
+  per length, and fp16 range guards like the Intel path has. See
+  [Apple graph mode](#apple-graph-mode)
+- **Confirming the ANE finding** — a `powermetrics` ANE power reading while
+  the graph-mode benchmark runs would add hardware-side evidence to the
+  `MLComputePlan` placement
 - **Intel hardware testing** — run `cargo test --features intel` on a Core Ultra machine and open an issue with results
 - **Qualcomm hardware testing** — the QNN integration is written but has never
   been compiled against real SDK headers or run on a device. If you have a
