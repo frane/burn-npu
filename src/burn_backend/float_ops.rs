@@ -32,16 +32,14 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
         }
         let floats: Vec<f32> = data.to_vec().unwrap();
         let shape: Vec<i32> = data.shape.iter().map(|&d| d as i32).collect();
-        NpuFloatTensor {
-            handle: unsafe {
-                npu_create_tensor(
-                    shape.as_ptr(),
-                    shape.len() as i32,
-                    floats.as_ptr(),
-                    floats.len() as i32,
-                )
-            },
-        }
+        NpuFloatTensor::from_handle(unsafe {
+            npu_create_tensor(
+                shape.as_ptr(),
+                shape.len() as i32,
+                floats.as_ptr(),
+                floats.len() as i32,
+            )
+        })
     }
 
     fn float_random(
@@ -58,17 +56,13 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
 
     fn float_zeros(shape: Shape, _device: &NpuBurnDevice, dtype: FloatDType) -> FloatTensor<Self> {
         let s = shape_i32(&shape);
-        let t = NpuFloatTensor {
-            handle: unsafe { npu_zeros(s.as_ptr(), s.len() as i32) },
-        };
+        let t = NpuFloatTensor::from_handle(unsafe { npu_zeros(s.as_ptr(), s.len() as i32) });
         Self::float_cast(t, dtype)
     }
 
     fn float_ones(shape: Shape, _device: &NpuBurnDevice, dtype: FloatDType) -> FloatTensor<Self> {
         let s = shape_i32(&shape);
-        let t = NpuFloatTensor {
-            handle: unsafe { npu_ones(s.as_ptr(), s.len() as i32) },
-        };
+        let t = NpuFloatTensor::from_handle(unsafe { npu_ones(s.as_ptr(), s.len() as i32) });
         Self::float_cast(t, dtype)
     }
 
@@ -79,9 +73,9 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
         dtype: FloatDType,
     ) -> FloatTensor<Self> {
         let s = shape_i32(&shape);
-        let t = NpuFloatTensor {
-            handle: unsafe { npu_full(s.as_ptr(), s.len() as i32, fill_value.elem::<f32>()) },
-        };
+        let t = NpuFloatTensor::from_handle(unsafe {
+            npu_full(s.as_ptr(), s.len() as i32, fill_value.elem::<f32>())
+        });
         Self::float_cast(t, dtype)
     }
 
@@ -100,22 +94,23 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
     async fn float_into_data(tensor: FloatTensor<Self>) -> Result<TensorData, ExecutionError> {
         let shape = burn_tensor::TensorMetadata::shape(&tensor);
         if burn_tensor::TensorMetadata::dtype(&tensor) == DType::F16 {
-            let (values, _) = read_f16(tensor.handle);
+            let (values, _) = read_f16(tensor.handle());
             // tensor drops here, freeing the MLTensor handle
             return Ok(TensorData::new(values, shape));
         }
         let total: usize = shape.num_elements();
         let mut data = vec![0.0f32; total];
-        unsafe { npu_get_data(tensor.handle, data.as_mut_ptr(), total as i32) };
+        unsafe { npu_get_data(tensor.handle(), data.as_mut_ptr(), total as i32) };
         Ok(TensorData::new(data, shape))
     }
 
     // ── Matmul ──────────────────────────────────────────────────────────
 
     fn float_matmul(lhs: FloatTensor<Self>, rhs: FloatTensor<Self>) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_matmul(lhs.handle, rhs.handle) },
+        if let Some(t) = super::graph::record(super::graph::Op::Matmul, &[&lhs, &rhs]) {
+            return t;
         }
+        NpuFloatTensor::from_handle(unsafe { npu_matmul(lhs.handle(), rhs.handle()) })
     }
 
     fn float_cross(
@@ -131,7 +126,7 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
     }
 
     fn float_into_int(tensor: FloatTensor<Self>, _out_dtype: IntDType) -> IntTensor<Self> {
-        let (data, shape) = read_f32(tensor.handle);
+        let (data, shape) = read_f32(tensor.handle());
         // IntElem is i32 to match burn-flex.
         let int_data: Vec<i32> = data.iter().map(|&v| v as i32).collect();
         FlexTensor::from_data(TensorData::new(int_data, shape))
@@ -140,51 +135,83 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
     // ── Arithmetic ──────────────────────────────────────────────────────
 
     fn float_add(lhs: FloatTensor<Self>, rhs: FloatTensor<Self>) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_add(lhs.handle, rhs.handle) },
+        if let Some(t) = super::graph::record(
+            super::graph::Op::Binary(super::graph::Bin::Add),
+            &[&lhs, &rhs],
+        ) {
+            return t;
         }
+        NpuFloatTensor::from_handle(unsafe { npu_add(lhs.handle(), rhs.handle()) })
     }
 
     fn float_add_scalar(lhs: FloatTensor<Self>, rhs: Scalar) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_add_scalar(lhs.handle, rhs.elem::<f32>()) },
+        if let Some(t) = super::graph::record(
+            super::graph::Op::Scalar(super::graph::Bin::Add, rhs.elem::<f32>()),
+            &[&lhs],
+        ) {
+            return t;
         }
+        NpuFloatTensor::from_handle(unsafe { npu_add_scalar(lhs.handle(), rhs.elem::<f32>()) })
     }
 
     fn float_sub(lhs: FloatTensor<Self>, rhs: FloatTensor<Self>) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_sub(lhs.handle, rhs.handle) },
+        if let Some(t) = super::graph::record(
+            super::graph::Op::Binary(super::graph::Bin::Sub),
+            &[&lhs, &rhs],
+        ) {
+            return t;
         }
+        NpuFloatTensor::from_handle(unsafe { npu_sub(lhs.handle(), rhs.handle()) })
     }
 
     fn float_sub_scalar(lhs: FloatTensor<Self>, rhs: Scalar) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_sub_scalar(lhs.handle, rhs.elem::<f32>()) },
+        if let Some(t) = super::graph::record(
+            super::graph::Op::Scalar(super::graph::Bin::Sub, rhs.elem::<f32>()),
+            &[&lhs],
+        ) {
+            return t;
         }
+        NpuFloatTensor::from_handle(unsafe { npu_sub_scalar(lhs.handle(), rhs.elem::<f32>()) })
     }
 
     fn float_mul(lhs: FloatTensor<Self>, rhs: FloatTensor<Self>) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_mul(lhs.handle, rhs.handle) },
+        if let Some(t) = super::graph::record(
+            super::graph::Op::Binary(super::graph::Bin::Mul),
+            &[&lhs, &rhs],
+        ) {
+            return t;
         }
+        NpuFloatTensor::from_handle(unsafe { npu_mul(lhs.handle(), rhs.handle()) })
     }
 
     fn float_mul_scalar(lhs: FloatTensor<Self>, rhs: Scalar) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_mul_scalar(lhs.handle, rhs.elem::<f32>()) },
+        if let Some(t) = super::graph::record(
+            super::graph::Op::Scalar(super::graph::Bin::Mul, rhs.elem::<f32>()),
+            &[&lhs],
+        ) {
+            return t;
         }
+        NpuFloatTensor::from_handle(unsafe { npu_mul_scalar(lhs.handle(), rhs.elem::<f32>()) })
     }
 
     fn float_div(lhs: FloatTensor<Self>, rhs: FloatTensor<Self>) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_div(lhs.handle, rhs.handle) },
+        if let Some(t) = super::graph::record(
+            super::graph::Op::Binary(super::graph::Bin::Div),
+            &[&lhs, &rhs],
+        ) {
+            return t;
         }
+        NpuFloatTensor::from_handle(unsafe { npu_div(lhs.handle(), rhs.handle()) })
     }
 
     fn float_div_scalar(lhs: FloatTensor<Self>, rhs: Scalar) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_div_scalar(lhs.handle, rhs.elem::<f32>()) },
+        if let Some(t) = super::graph::record(
+            super::graph::Op::Scalar(super::graph::Bin::Div, rhs.elem::<f32>()),
+            &[&lhs],
+        ) {
+            return t;
         }
+        NpuFloatTensor::from_handle(unsafe { npu_div_scalar(lhs.handle(), rhs.elem::<f32>()) })
     }
 
     fn float_remainder(lhs: FloatTensor<Self>, rhs: FloatTensor<Self>) -> FloatTensor<Self> {
@@ -203,29 +230,38 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
 
     fn float_recip(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
         // recip = 1.0 / tensor
-        NpuFloatTensor {
-            handle: unsafe {
-                let one = npu_scalar_tensor(1.0);
-                let r = npu_div(one, tensor.handle);
-                npu_free_tensor(one);
-                r
-            },
-        }
+        NpuFloatTensor::from_handle(unsafe {
+            let one = npu_scalar_tensor(1.0);
+            let r = npu_div(one, tensor.handle());
+            npu_free_tensor(one);
+            r
+        })
     }
 
     // ── Shape / layout ──────────────────────────────────────────────────
 
     fn float_swap_dims(tensor: FloatTensor<Self>, dim1: usize, dim2: usize) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_transpose(tensor.handle, dim1 as i32, dim2 as i32) },
+        let mut axes: Vec<usize> = (0..tensor.node.shape().len()).collect();
+        if dim1 < axes.len() && dim2 < axes.len() {
+            axes.swap(dim1, dim2);
+            if let Some(t) = super::graph::record(super::graph::Op::Permute(axes), &[&tensor]) {
+                return t;
+            }
         }
+        NpuFloatTensor::from_handle(unsafe {
+            npu_transpose(tensor.handle(), dim1 as i32, dim2 as i32)
+        })
     }
 
     fn float_permute(tensor: FloatTensor<Self>, axes: &[usize]) -> FloatTensor<Self> {
-        let perm: Vec<i32> = axes.iter().map(|&a| a as i32).collect();
-        NpuFloatTensor {
-            handle: unsafe { npu_permute(tensor.handle, perm.as_ptr(), perm.len() as i32) },
+        if let Some(t) = super::graph::record(super::graph::Op::Permute(axes.to_vec()), &[&tensor])
+        {
+            return t;
         }
+        let perm: Vec<i32> = axes.iter().map(|&a| a as i32).collect();
+        NpuFloatTensor::from_handle(unsafe {
+            npu_permute(tensor.handle(), perm.as_ptr(), perm.len() as i32)
+        })
     }
 
     fn float_flip(tensor: FloatTensor<Self>, axes: &[usize]) -> FloatTensor<Self> {
@@ -236,17 +272,21 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
     }
 
     fn float_reshape(tensor: FloatTensor<Self>, shape: Shape) -> FloatTensor<Self> {
-        let s = shape_i32(&shape);
-        NpuFloatTensor {
-            handle: unsafe { npu_reshape(tensor.handle, s.as_ptr(), s.len() as i32) },
+        if let Some(t) = super::graph::record(super::graph::Op::Reshape(shape.to_vec()), &[&tensor])
+        {
+            return t;
         }
+        let s = shape_i32(&shape);
+        NpuFloatTensor::from_handle(unsafe {
+            npu_reshape(tensor.handle(), s.as_ptr(), s.len() as i32)
+        })
     }
 
     fn float_expand(tensor: FloatTensor<Self>, shape: Shape) -> FloatTensor<Self> {
         let s = shape_i32(&shape);
-        NpuFloatTensor {
-            handle: unsafe { npu_expand(tensor.handle, s.as_ptr(), s.len() as i32) },
-        }
+        NpuFloatTensor::from_handle(unsafe {
+            npu_expand(tensor.handle(), s.as_ptr(), s.len() as i32)
+        })
     }
 
     // ── Gather / scatter / select ───────────────────────────────────────
@@ -267,9 +307,9 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
                 idx_i32.as_ptr(),
                 idx_i32.len() as i32,
             );
-            let result = npu_gather(tensor.handle, dim as i32, idx_handle);
+            let result = npu_gather(tensor.handle(), dim as i32, idx_handle);
             npu_free_tensor(idx_handle);
-            NpuFloatTensor { handle: result }
+            NpuFloatTensor::from_handle(result)
         }
     }
 
@@ -303,9 +343,9 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
                 idx_i32.as_ptr(),
                 idx_i32.len() as i32,
             );
-            let result = npu_gather(tensor.handle, dim as i32, idx_handle);
+            let result = npu_gather(tensor.handle(), dim as i32, idx_handle);
             npu_free_tensor(idx_handle);
-            NpuFloatTensor { handle: result }
+            NpuFloatTensor::from_handle(result)
         }
     }
 
@@ -325,6 +365,35 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
     // ── Slice ───────────────────────────────────────────────────────────
 
     fn float_slice(tensor: FloatTensor<Self>, slices: &[Slice]) -> FloatTensor<Self> {
+        {
+            let shape = tensor.node.shape();
+            let ranges: Option<Vec<(usize, usize)>> = (slices.len() <= shape.len())
+                .then(|| {
+                    shape
+                        .iter()
+                        .enumerate()
+                        .map(|(d, &n)| match slices.get(d) {
+                            None => Some((0, n)),
+                            Some(s) if s.step == 1 && s.start >= 0 => {
+                                let end = match s.end {
+                                    Some(e) if e >= 0 => (e as usize).min(n),
+                                    None => n,
+                                    _ => return None,
+                                };
+                                let b = s.start as usize;
+                                (b < end).then_some((b, end - b))
+                            }
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .flatten();
+            if let Some(ranges) = ranges {
+                if let Some(t) = super::graph::record(super::graph::Op::Slice(ranges), &[&tensor]) {
+                    return t;
+                }
+            }
+        }
         // Fast path: simple contiguous ranges (step=1, no negative indices)
         // This covers narrow() which is the common case
         let ndim = slices.len();
@@ -334,7 +403,7 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
                 let mut ranges = Vec::with_capacity(ndim * 2);
                 let shape = {
                     let mut buf = [0i32; 8];
-                    let n = unsafe { npu_get_shape(tensor.handle, buf.as_mut_ptr(), 8) } as usize;
+                    let n = unsafe { npu_get_shape(tensor.handle(), buf.as_mut_ptr(), 8) } as usize;
                     buf[..n].iter().map(|&d| d as usize).collect::<Vec<_>>()
                 };
                 for (i, s) in slices.iter().enumerate() {
@@ -343,9 +412,9 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
                     ranges.push(start);
                     ranges.push(end);
                 }
-                let result = unsafe { npu_slice(tensor.handle, ranges.as_ptr(), ndim as i32) };
+                let result = unsafe { npu_slice(tensor.handle(), ranges.as_ptr(), ndim as i32) };
                 if result >= 0 {
-                    return NpuFloatTensor { handle: result };
+                    return NpuFloatTensor::from_handle(result);
                 }
             }
         }
@@ -377,9 +446,9 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
         value: FloatTensor<Self>,
     ) -> FloatTensor<Self> {
         let mask = bool_mask_to_npu(mask);
-        NpuFloatTensor {
-            handle: unsafe { npu_mask_where(tensor.handle, mask.handle, value.handle) },
-        }
+        NpuFloatTensor::from_handle(unsafe {
+            npu_mask_where(tensor.handle(), mask.handle(), value.handle())
+        })
     }
 
     fn float_mask_fill(
@@ -388,9 +457,9 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
         value: Scalar,
     ) -> FloatTensor<Self> {
         let mask = bool_mask_to_npu(mask);
-        NpuFloatTensor {
-            handle: unsafe { npu_mask_fill(tensor.handle, mask.handle, value.elem::<f32>()) },
-        }
+        NpuFloatTensor::from_handle(unsafe {
+            npu_mask_fill(tensor.handle(), mask.handle(), value.elem::<f32>())
+        })
     }
 
     // ── Comparison (return BoolTensor = FlexTensor<bool>) ────────────
@@ -400,7 +469,7 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
         rhs: FloatTensor<Self>,
         _out_dtype: BoolDType,
     ) -> BoolTensor<Self> {
-        let h = unsafe { npu_equal(lhs.handle, rhs.handle) };
+        let h = unsafe { npu_equal(lhs.handle(), rhs.handle()) };
         float_handle_to_bool_ndarray(h)
     }
 
@@ -410,7 +479,7 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
         _out_dtype: BoolDType,
     ) -> BoolTensor<Self> {
         let rhs_h = unsafe { npu_scalar_tensor(rhs.elem::<f32>()) };
-        let h = unsafe { npu_equal(lhs.handle, rhs_h) };
+        let h = unsafe { npu_equal(lhs.handle(), rhs_h) };
         unsafe { npu_free_tensor(rhs_h) };
         float_handle_to_bool_ndarray(h)
     }
@@ -420,7 +489,7 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
         rhs: FloatTensor<Self>,
         _out_dtype: BoolDType,
     ) -> BoolTensor<Self> {
-        let h = unsafe { npu_greater(lhs.handle, rhs.handle) };
+        let h = unsafe { npu_greater(lhs.handle(), rhs.handle()) };
         float_handle_to_bool_ndarray(h)
     }
 
@@ -430,7 +499,7 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
         _out_dtype: BoolDType,
     ) -> BoolTensor<Self> {
         let rhs_h = unsafe { npu_scalar_tensor(rhs.elem::<f32>()) };
-        let h = unsafe { npu_greater(lhs.handle, rhs_h) };
+        let h = unsafe { npu_greater(lhs.handle(), rhs_h) };
         unsafe { npu_free_tensor(rhs_h) };
         float_handle_to_bool_ndarray(h)
     }
@@ -441,7 +510,7 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
         _out_dtype: BoolDType,
     ) -> BoolTensor<Self> {
         // greater_equal = NOT less
-        let h = unsafe { npu_less(lhs.handle, rhs.handle) };
+        let h = unsafe { npu_less(lhs.handle(), rhs.handle()) };
         float_handle_to_inverted_bool(h)
     }
 
@@ -451,7 +520,7 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
         _out_dtype: BoolDType,
     ) -> BoolTensor<Self> {
         let rhs_h = unsafe { npu_scalar_tensor(rhs.elem::<f32>()) };
-        let h = unsafe { npu_less(lhs.handle, rhs_h) };
+        let h = unsafe { npu_less(lhs.handle(), rhs_h) };
         unsafe { npu_free_tensor(rhs_h) };
         float_handle_to_inverted_bool(h)
     }
@@ -461,7 +530,7 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
         rhs: FloatTensor<Self>,
         _out_dtype: BoolDType,
     ) -> BoolTensor<Self> {
-        let h = unsafe { npu_less(lhs.handle, rhs.handle) };
+        let h = unsafe { npu_less(lhs.handle(), rhs.handle()) };
         float_handle_to_bool_ndarray(h)
     }
 
@@ -471,7 +540,7 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
         _out_dtype: BoolDType,
     ) -> BoolTensor<Self> {
         let rhs_h = unsafe { npu_scalar_tensor(rhs.elem::<f32>()) };
-        let h = unsafe { npu_less(lhs.handle, rhs_h) };
+        let h = unsafe { npu_less(lhs.handle(), rhs_h) };
         unsafe { npu_free_tensor(rhs_h) };
         float_handle_to_bool_ndarray(h)
     }
@@ -482,7 +551,7 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
         _out_dtype: BoolDType,
     ) -> BoolTensor<Self> {
         // lower_equal = NOT greater
-        let h = unsafe { npu_greater(lhs.handle, rhs.handle) };
+        let h = unsafe { npu_greater(lhs.handle(), rhs.handle()) };
         float_handle_to_inverted_bool(h)
     }
 
@@ -492,7 +561,7 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
         _out_dtype: BoolDType,
     ) -> BoolTensor<Self> {
         let rhs_h = unsafe { npu_scalar_tensor(rhs.elem::<f32>()) };
-        let h = unsafe { npu_greater(lhs.handle, rhs_h) };
+        let h = unsafe { npu_greater(lhs.handle(), rhs_h) };
         unsafe { npu_free_tensor(rhs_h) };
         float_handle_to_inverted_bool(h)
     }
@@ -500,27 +569,31 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
     // ── Reductions ──────────────────────────────────────────────────────
 
     fn float_sum(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_sum(tensor.handle) },
-        }
+        NpuFloatTensor::from_handle(unsafe { npu_sum(tensor.handle()) })
     }
 
     fn float_sum_dim(tensor: FloatTensor<Self>, dim: usize) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_sum_dim(tensor.handle, dim as i32) },
+        if let Some(t) = super::graph::record(
+            super::graph::Op::Reduce(super::graph::Red::Sum, dim),
+            &[&tensor],
+        ) {
+            return t;
         }
+        NpuFloatTensor::from_handle(unsafe { npu_sum_dim(tensor.handle(), dim as i32) })
     }
 
     fn float_mean(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_mean_all(tensor.handle) },
-        }
+        NpuFloatTensor::from_handle(unsafe { npu_mean_all(tensor.handle()) })
     }
 
     fn float_mean_dim(tensor: FloatTensor<Self>, dim: usize) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_mean(tensor.handle, dim as i32) },
+        if let Some(t) = super::graph::record(
+            super::graph::Op::Reduce(super::graph::Red::Mean, dim),
+            &[&tensor],
+        ) {
+            return t;
         }
+        NpuFloatTensor::from_handle(unsafe { npu_mean(tensor.handle(), dim as i32) })
     }
 
     fn float_prod(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
@@ -566,7 +639,7 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
         dim: usize,
         _out_dtype: IntDType,
     ) -> IntTensor<Self> {
-        let h = unsafe { npu_argmax(tensor.handle, dim as i32) };
+        let h = unsafe { npu_argmax(tensor.handle(), dim as i32) };
         int_handle_to_ndarray(h)
     }
 
@@ -575,7 +648,7 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
         dim: usize,
         _out_dtype: IntDType,
     ) -> IntTensor<Self> {
-        let h = unsafe { npu_argmin(tensor.handle, dim as i32) };
+        let h = unsafe { npu_argmin(tensor.handle(), dim as i32) };
         int_handle_to_ndarray(h)
     }
     fn float_argtopk(
@@ -592,119 +665,131 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
     // ── Max / Min ───────────────────────────────────────────────────────
 
     fn float_max(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_max(tensor.handle) },
-        }
+        NpuFloatTensor::from_handle(unsafe { npu_max(tensor.handle()) })
     }
 
     fn float_max_dim(tensor: FloatTensor<Self>, dim: usize) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_max_dim(tensor.handle, dim as i32) },
+        if let Some(t) = super::graph::record(
+            super::graph::Op::Reduce(super::graph::Red::Max, dim),
+            &[&tensor],
+        ) {
+            return t;
         }
+        NpuFloatTensor::from_handle(unsafe { npu_max_dim(tensor.handle(), dim as i32) })
     }
 
     fn float_min(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_min(tensor.handle) },
-        }
+        NpuFloatTensor::from_handle(unsafe { npu_min(tensor.handle()) })
     }
 
     fn float_min_dim(tensor: FloatTensor<Self>, dim: usize) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_min_dim(tensor.handle, dim as i32) },
-        }
+        NpuFloatTensor::from_handle(unsafe { npu_min_dim(tensor.handle(), dim as i32) })
     }
 
     // ── Unary math ──────────────────────────────────────────────────────
 
     fn float_exp(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_exp(tensor.handle) },
+        if let Some(t) =
+            super::graph::record(super::graph::Op::Unary(super::graph::Un::Exp), &[&tensor])
+        {
+            return t;
         }
+        NpuFloatTensor::from_handle(unsafe { npu_exp(tensor.handle()) })
     }
 
     fn float_log(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_log(tensor.handle) },
+        if let Some(t) =
+            super::graph::record(super::graph::Op::Unary(super::graph::Un::Log), &[&tensor])
+        {
+            return t;
         }
+        NpuFloatTensor::from_handle(unsafe { npu_log(tensor.handle()) })
     }
 
     fn float_log1p(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
         // log1p(x) = log(1 + x)
         let one = unsafe { npu_scalar_tensor(1.0) };
-        let sum = unsafe { npu_add(tensor.handle, one) };
+        let sum = unsafe { npu_add(tensor.handle(), one) };
         let result = unsafe { npu_log(sum) };
         unsafe {
             npu_free_tensor(one);
             npu_free_tensor(sum);
         }
-        NpuFloatTensor { handle: result }
+        NpuFloatTensor::from_handle(result)
     }
 
     fn float_powf(lhs: FloatTensor<Self>, rhs: FloatTensor<Self>) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_pow(lhs.handle, rhs.handle) },
-        }
+        NpuFloatTensor::from_handle(unsafe { npu_pow(lhs.handle(), rhs.handle()) })
     }
 
     fn float_powf_scalar_impl(tensor: FloatTensor<Self>, value: Scalar) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_pow_scalar(tensor.handle, value.elem::<f32>()) },
+        if let Some(t) =
+            super::graph::record(super::graph::Op::PowScalar(value.elem::<f32>()), &[&tensor])
+        {
+            return t;
         }
+        NpuFloatTensor::from_handle(unsafe { npu_pow_scalar(tensor.handle(), value.elem::<f32>()) })
     }
 
     fn float_sqrt(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_sqrt(tensor.handle) },
+        if let Some(t) =
+            super::graph::record(super::graph::Op::Unary(super::graph::Un::Sqrt), &[&tensor])
+        {
+            return t;
         }
+        NpuFloatTensor::from_handle(unsafe { npu_sqrt(tensor.handle()) })
     }
 
     fn float_abs(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_abs(tensor.handle) },
+        if let Some(t) =
+            super::graph::record(super::graph::Op::Unary(super::graph::Un::Abs), &[&tensor])
+        {
+            return t;
         }
+        NpuFloatTensor::from_handle(unsafe { npu_abs(tensor.handle()) })
     }
 
     fn float_cos(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_cos(tensor.handle) },
-        }
+        NpuFloatTensor::from_handle(unsafe { npu_cos(tensor.handle()) })
     }
 
     fn float_sin(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_sin(tensor.handle) },
-        }
+        NpuFloatTensor::from_handle(unsafe { npu_sin(tensor.handle()) })
     }
 
     fn float_tanh(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_tanh(tensor.handle) },
+        if let Some(t) =
+            super::graph::record(super::graph::Op::Unary(super::graph::Un::Tanh), &[&tensor])
+        {
+            return t;
         }
+        NpuFloatTensor::from_handle(unsafe { npu_tanh(tensor.handle()) })
     }
 
     fn float_erf(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_erf(tensor.handle) },
+        if let Some(t) =
+            super::graph::record(super::graph::Op::Unary(super::graph::Un::Erf), &[&tensor])
+        {
+            return t;
         }
+        NpuFloatTensor::from_handle(unsafe { npu_erf(tensor.handle()) })
     }
 
     fn float_floor(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_floor(tensor.handle) },
-        }
+        NpuFloatTensor::from_handle(unsafe { npu_floor(tensor.handle()) })
     }
 
     fn float_ceil(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_ceil(tensor.handle) },
-        }
+        NpuFloatTensor::from_handle(unsafe { npu_ceil(tensor.handle()) })
     }
 
     fn float_neg(tensor: FloatTensor<Self>) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_neg(tensor.handle) },
+        if let Some(t) =
+            super::graph::record(super::graph::Op::Unary(super::graph::Un::Neg), &[&tensor])
+        {
+            return t;
         }
+        NpuFloatTensor::from_handle(unsafe { npu_neg(tensor.handle()) })
     }
 
     // Trig ops without direct FFI — round-trip through Flex
@@ -784,30 +869,26 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
     // ── Clamp ───────────────────────────────────────────────────────────
 
     fn float_clamp_min(tensor: FloatTensor<Self>, min: Scalar) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_clamp_min(tensor.handle, min.elem::<f32>()) },
-        }
+        NpuFloatTensor::from_handle(unsafe { npu_clamp_min(tensor.handle(), min.elem::<f32>()) })
     }
 
     fn float_clamp_max(tensor: FloatTensor<Self>, max: Scalar) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_clamp_max(tensor.handle, max.elem::<f32>()) },
-        }
+        NpuFloatTensor::from_handle(unsafe { npu_clamp_max(tensor.handle(), max.elem::<f32>()) })
     }
 
     fn float_clamp(tensor: FloatTensor<Self>, min: Scalar, max: Scalar) -> FloatTensor<Self> {
-        NpuFloatTensor {
-            handle: unsafe { npu_clamp(tensor.handle, min.elem::<f32>(), max.elem::<f32>()) },
-        }
+        NpuFloatTensor::from_handle(unsafe {
+            npu_clamp(tensor.handle(), min.elem::<f32>(), max.elem::<f32>())
+        })
     }
 
     // ── Cat ─────────────────────────────────────────────────────────────
 
     fn float_cat(tensors: Vec<FloatTensor<Self>>, dim: usize) -> FloatTensor<Self> {
-        let handles: Vec<i32> = tensors.iter().map(|t| t.handle).collect();
-        NpuFloatTensor {
-            handle: unsafe { npu_cat(handles.as_ptr(), handles.len() as i32, dim as i32) },
-        }
+        let handles: Vec<i32> = tensors.iter().map(|t| t.handle()).collect();
+        NpuFloatTensor::from_handle(unsafe {
+            npu_cat(handles.as_ptr(), handles.len() as i32, dim as i32)
+        })
     }
 
     // ── Sign ────────────────────────────────────────────────────────────
@@ -825,9 +906,7 @@ impl FloatTensorOps<Self> for NpuBurnBackend {
             DType::F16 => DTYPE_F16,
             _ => DTYPE_F32,
         };
-        NpuFloatTensor {
-            handle: unsafe { npu_cast_float(tensor.handle, code) },
-        }
+        NpuFloatTensor::from_handle(unsafe { npu_cast_float(tensor.handle(), code) })
     }
 
     // ── Grid sample ─────────────────────────────────────────────────────

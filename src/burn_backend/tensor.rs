@@ -12,31 +12,30 @@ use burn_tensor::{f16, DType, Shape, TensorData, TensorMetadata};
 #[cfg(feature = "apple")]
 use super::ffi::*;
 
+/// An Apple float tensor: a node that is either a live MLTensor handle or a
+/// recorded op waiting to be compiled into a Core ML program (graph mode).
+///
+/// Cloning shares the node; the MLTensor handle is freed with the last clone.
 #[cfg(feature = "apple")]
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct NpuFloatTensor {
-    pub(crate) handle: i32,
+    pub(crate) node: std::sync::Arc<super::graph::Node>,
 }
 
-// SAFETY: MLTensor handles are thread-safe integers into a Swift-side table.
 #[cfg(feature = "apple")]
-unsafe impl Send for NpuFloatTensor {}
-#[cfg(feature = "apple")]
-unsafe impl Sync for NpuFloatTensor {}
-
-#[cfg(feature = "apple")]
-impl Clone for NpuFloatTensor {
-    fn clone(&self) -> Self {
+impl NpuFloatTensor {
+    /// Wrap a live MLTensor handle, taking ownership of it.
+    pub(crate) fn from_handle(handle: i32) -> Self {
         Self {
-            handle: unsafe { npu_clone(self.handle) },
+            node: super::graph::Node::ready(handle),
         }
     }
-}
 
-#[cfg(feature = "apple")]
-impl Drop for NpuFloatTensor {
-    fn drop(&mut self) {
-        unsafe { npu_free_tensor(self.handle) };
+    /// The MLTensor handle, materialising a pending graph first.
+    ///
+    /// The handle stays owned by this tensor; callers must not free it.
+    pub(crate) fn handle(&self) -> i32 {
+        super::graph::materialize(&self.node)
     }
 }
 
@@ -48,21 +47,13 @@ pub(super) const DTYPE_F16: i32 = 1;
 
 #[cfg(feature = "apple")]
 impl burn_tensor::TensorMetadata for NpuFloatTensor {
-    /// Asks the live MLTensor for its scalar type rather than assuming f32.
-    ///
-    /// MLTensor tracks this itself, so querying keeps every op's result dtype
-    /// correct without threading a dtype through all the construction sites.
+    /// Recorded ops know their dtype and shape; live handles ask MLTensor once.
     fn dtype(&self) -> DType {
-        match unsafe { npu_get_dtype(self.handle) } {
-            DTYPE_F16 => DType::F16,
-            _ => DType::F32,
-        }
+        self.node.dtype()
     }
 
     fn shape(&self) -> Shape {
-        let mut buf = [0i32; 8];
-        let ndim = unsafe { npu_get_shape(self.handle, buf.as_mut_ptr(), 8) } as usize;
-        Shape::from(buf[..ndim].iter().map(|&d| d as usize).collect::<Vec<_>>())
+        Shape::from(self.node.shape().to_vec())
     }
 }
 
@@ -140,16 +131,14 @@ pub(super) fn read_f16(handle: i32) -> (Vec<f16>, Vec<usize>) {
 pub(super) fn f16_to_npu(values: &[f16], shape: &[usize]) -> NpuFloatTensor {
     let dims: Vec<i32> = shape.iter().map(|&d| d as i32).collect();
     let bits: Vec<u16> = values.iter().map(|v| v.to_bits()).collect();
-    NpuFloatTensor {
-        handle: unsafe {
-            npu_create_tensor_f16(
-                dims.as_ptr(),
-                dims.len() as i32,
-                bits.as_ptr(),
-                bits.len() as i32,
-            )
-        },
-    }
+    NpuFloatTensor::from_handle(unsafe {
+        npu_create_tensor_f16(
+            dims.as_ptr(),
+            dims.len() as i32,
+            bits.as_ptr(),
+            bits.len() as i32,
+        )
+    })
 }
 
 #[cfg(feature = "apple")]
@@ -179,7 +168,7 @@ pub(super) fn extract_i64(tensor: &FlexTensor) -> Vec<i64> {
 
 #[cfg(feature = "apple")]
 pub(super) fn npu_to_ndarray(tensor: &NpuFloatTensor) -> FlexTensor {
-    let (data, shape) = read_f32(tensor.handle);
+    let (data, shape) = read_f32(tensor.handle());
     FlexTensor::from_data(TensorData::new(data, shape))
 }
 
@@ -196,16 +185,14 @@ pub(super) fn ndarray_to_npu(tensor: &FlexTensor) -> NpuFloatTensor {
         .iter()
         .map(|&d| d as i32)
         .collect();
-    NpuFloatTensor {
-        handle: unsafe {
-            npu_create_tensor(
-                shape.as_ptr(),
-                shape.len() as i32,
-                data.as_ptr(),
-                data.len() as i32,
-            )
-        },
-    }
+    NpuFloatTensor::from_handle(unsafe {
+        npu_create_tensor(
+            shape.as_ptr(),
+            shape.len() as i32,
+            data.as_ptr(),
+            data.len() as i32,
+        )
+    })
 }
 
 #[cfg(feature = "apple")]
@@ -234,16 +221,14 @@ pub(super) fn bool_mask_to_npu(mask: FlexTensor) -> NpuFloatTensor {
         .collect();
     let bits: Vec<bool> = mask.into_data().to_vec().expect("bool mask");
     let floats: Vec<f32> = bits.iter().map(|&b| if b { 1.0 } else { 0.0 }).collect();
-    NpuFloatTensor {
-        handle: unsafe {
-            npu_create_tensor(
-                shape.as_ptr(),
-                shape.len() as i32,
-                floats.as_ptr(),
-                floats.len() as i32,
-            )
-        },
-    }
+    NpuFloatTensor::from_handle(unsafe {
+        npu_create_tensor(
+            shape.as_ptr(),
+            shape.len() as i32,
+            floats.as_ptr(),
+            floats.len() as i32,
+        )
+    })
 }
 
 /// Read a comparison result handle as a bool tensor, inverting it.

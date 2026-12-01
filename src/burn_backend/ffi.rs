@@ -123,3 +123,23 @@ extern "C" {
     pub(super) fn npu_cast_to_int(a: i32) -> i32;
     pub(super) fn npu_cast_to_float(a: i32) -> i32;
 }
+
+// Compiled Core ML programs (graph mode).
+#[cfg(feature = "apple")]
+extern "C" {
+    pub(super) fn npu_model_load(
+        pkg_path: *const core::ffi::c_char,
+        compiled_path: *const core::ffi::c_char,
+        units: i32,
+        num_inputs: i32,
+        want_plan: i32,
+        placement: *mut i32,
+    ) -> i32;
+    pub(super) fn npu_model_free(id: i32);
+    pub(super) fn npu_model_predict(
+        id: i32,
+        input_ids: *const i32,
+        num_inputs: i32,
+        out_f32: i32,
+    ) -> i32;
+}
